@@ -30,7 +30,7 @@ static OdometryCalibration calibration(void)
                                  100.0f, 100.0f, 10.0f, 1, 1, true};
 }
 static GrayObservation mask(uint8_t value) { return gray_classify(value, true, 0.0f); }
-static const RouteStep long_route[] = {{1000.0f, 2.0f, STOP, 12, 0.0f, true}};
+static const RouteStep long_route[] = {{1000.0f, 2.0f, STOP, 12, 0.0f, true, 0.0f }};
 static unsigned callbacks;
 static void stopped_callback(size_t index, void *context)
 {
@@ -91,8 +91,8 @@ static void test_offset_odometry(void)
 static void test_corner_mode_switch(void)
 {
     for (unsigned enabled=0;enabled<2;++enabled) for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,8,0,enabled!=0},
-                           {131,16,STOP,8,0,enabled!=0}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,8,0,enabled!=0, 0.0f },
+                           {131,16,STOP,8,0,enabled!=0, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         f.route.state=ROUTE_EXECUTING;
@@ -113,6 +113,9 @@ static void test_corner_mode_switch(void)
         CHECK(route_uses_corner_arc(&f.route)==(enabled!=0));
         steps[0].angle_deg=mirror?120:-120;
         CHECK(!route_uses_corner_arc(&f.route));
+        steps[0].arc_radius_cm=12.0f;
+        CHECK(route_uses_corner_arc(&f.route)==(enabled!=0));
+        steps[0].arc_radius_cm=0;
         steps[0].action=STRAIGHT;
         CHECK(!route_uses_corner_arc(&f.route));
         f.route.index=1;
@@ -127,11 +130,40 @@ static void test_corner_mode_switch(void)
     CHECK(p.valid && !route_uses_corner_arc(&p)); /* 省略新增字段时默认为 false。 */
 }
 
+/* 参考 version1：非 ±90° 自定义紧凑枢轴按编码器航向到点交棒，不等待在线出口线；
+ * ±90° 与圆弧行保持原逻辑。只使用编码器/灰度，不使用 IMU。 */
+static void test_heading_pivot_exit(void)
+{
+    RouteStep steps[] = {{45, 5, CUSTOM_TURN, 90, 45, false, 0.0f},
+                         {100, 5, STOP, 50, 0, false, 0.0f}};
+    RoutePlanner p;
+    init_route_once(&p, steps, 2, NULL, NULL);
+    CHECK(route_is_heading_pivot(&p));
+    route_start(&p, 0, 0);
+    p.state = ROUTE_EXECUTING;
+    p.phase_ms = 0;
+    p.entry_cm = p.projection_previous_cm = 0;
+    p.entry_heading = p.action_start_heading = 0;
+    p.projection_previous_heading = 0;
+    GrayObservation none = mask(0);
+    route_update(&p, none, 50, 0.70f, 100);
+    CHECK(p.state == ROUTE_EXECUTING);
+    route_update(&p, none, 50, JUNCTION_TURN_TARGET_RAD * 0.5f - 0.05f, 110);
+    CHECK(p.state == ROUTE_CLEARING);
+    steps[0].angle_deg = 120;
+    CHECK(route_is_heading_pivot(&p));
+    steps[0].angle_deg = 90;
+    CHECK(!route_is_heading_pivot(&p));
+    steps[0].angle_deg = 45;
+    steps[0].corner_arc_enabled = true;
+    CHECK(!route_is_heading_pivot(&p));
+}
+
 /* 已标定几何下，切点前两轮前进；圆弧中窄线不改变 R=10 的规划轮速。 */
 static void test_corner_kinematics(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,60,0, true},{131,16,STOP,60,0, true}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,60,0, true, 0.0f },{131,16,STOP,60,0, true, 0.0f }};
         for (unsigned phase=0;phase<4;++phase) {
             LineFollow f; EncoderCounts c; uint32_t now=0;
             start(&f,&c,&now,steps,2);
@@ -287,7 +319,7 @@ static void confirm(RoutePlanner *p, uint8_t shape, float start_cm, uint32_t t)
 static void test_routes(void)
 {
     RoutePlanner p;
-    RouteStep table[]={{10,2,LEFT,8, 0.0f, true},{100,2,STOP,8, 0.0f, true}};
+    RouteStep table[]={{10,2,LEFT,8, 0.0f, true, 0.0f },{100,2,STOP,8, 0.0f, true, 0.0f }};
     init_route_once(&p,table,2,NULL,NULL); CHECK(p.valid);
     for(unsigned a=0;a<3;++a) {
         table[0].action=(Action)a;
@@ -398,7 +430,7 @@ static void test_controller(void)
     for(unsigned i=0;i<20 && f.state!=LINE_STOPPED;++i) tick(&f,&c,&now,50,50,0,false);
     CHECK(f.stop_reason==LINE_STOP_LOST && now-reliable<INTERFERENCE_TIMEOUT_MS);
     /* STOP requires both odometry window and intersection, then callback once. */
-    RouteStep stop[]={{1,.3f,STOP,8, 0.0f, true}};
+    RouteStep stop[]={{1,.3f,STOP,8, 0.0f, true, 0.0f }};
     start(&f,&c,&now,stop,1);
     for(unsigned i=0;i<16;++i) tick(&f,&c,&now,5,5,0x18,false);
     CHECK(f.state==LINE_TRACKING && !f.route.stop_pending);
@@ -415,7 +447,7 @@ static void test_controller(void)
 }
 static void test_full_route_pipeline(void)
 {
-    RouteStep steps[]={{1,.3f,LEFT,8, 0.0f, true},{30,.3f,STOP,8, 0.0f, true}};
+    RouteStep steps[]={{1,.3f,LEFT,8, 0.0f, true, 0.0f },{30,.3f,STOP,8, 0.0f, true, 0.0f }};
     LineFollow f; EncoderCounts c; uint32_t now=0;
     start(&f,&c,&now,steps,2);
     for(unsigned i=0;i<16;++i) tick(&f,&c,&now,5,5,0x18,false);
@@ -440,7 +472,7 @@ static void test_full_route_pipeline(void)
 static void test_post_turn_stop_snapshot(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true},{100,5,STOP,40, 0.0f, true}};
+        RouteStep steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true, 0.0f },{100,5,STOP,40, 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         while(f.odometry.distance_cm-f.route.origin_cm<.85f)
@@ -524,7 +556,7 @@ static void test_startup_ramp(void)
 {
     const int speeds[] = {12, 25, 50};
     for (size_t s = 0; s < sizeof(speeds)/sizeof(speeds[0]); ++s) {
-        RouteStep steps[] = {{1000, 2, STOP, speeds[s], 0.0f, true}};
+        RouteStep steps[] = {{1000, 2, STOP, speeds[s], 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,1);
         /* start() has already applied the first 5 ms control interval. */
@@ -563,7 +595,7 @@ static void test_junction_approach_speed(void)
 {
     const int speeds[]={4,12,50};
     for (unsigned mirror=0;mirror<2;++mirror) for (unsigned n=0;n<3;++n) {
-        RouteStep steps[]={{100,8,mirror?RIGHT:LEFT,speeds[n], 0.0f, true},{100,5,STOP,40, 0.0f, true}};
+        RouteStep steps[]={{100,8,mirror?RIGHT:LEFT,speeds[n], 0.0f, true, 0.0f },{100,5,STOP,40, 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         float previous=0;
@@ -589,7 +621,7 @@ static void test_junction_approach_speed(void)
         }
         CHECK(saw_window && (speeds[n]<=JUNCTION_APPROACH_SPEED_CM_S || saw_deceleration));
         /* 最终 STOP 仍需路口确认；短路段从启动就受减速包络约束。 */
-        RouteStep short_step[]={{10,2,STOP,40, 0.0f, true}};
+        RouteStep short_step[]={{10,2,STOP,40, 0.0f, true, 0.0f }};
         start(&f,&c,&now,short_step,1);
         for (unsigned i=0;i<25;++i) tick(&f,&c,&now,20,20,0x18,false);
         CHECK(f.route.state==ROUTE_FOLLOW && f.command.enabled);
@@ -608,8 +640,8 @@ static void test_early_exit_acceleration(void)
     const int speeds[]={4,12,50};
     for (unsigned mirror=0;mirror<2;++mirror) for (unsigned n=0;n<3;++n)
     for (unsigned short_next=0;short_next<2;++short_next) {
-        RouteStep steps[]={{100,8,mirror?RIGHT:LEFT,40, 0.0f, true},
-                           {short_next?40:100,2,STOP,speeds[n], 0.0f, true}};
+        RouteStep steps[]={{100,8,mirror?RIGHT:LEFT,40, 0.0f, true, 0.0f },
+                           {short_next?40:100,2,STOP,speeds[n], 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         for (unsigned i=0;i<200;++i) tick(&f,&c,&now,5,5,0x18,false);
@@ -664,7 +696,7 @@ static void test_early_exit_acceleration(void)
 
 static void test_long_straight_without_timeout(void)
 {
-    RouteStep steps[]={{131,8,LEFT,12, 0.0f, true},{70,5,STOP,12, 0.0f, true}};
+    RouteStep steps[]={{131,8,LEFT,12, 0.0f, true, 0.0f },{70,5,STOP,12, 0.0f, true, 0.0f }};
     LineFollow f; EncoderCounts c; uint32_t now=0;
     start(&f,&c,&now,steps,2);
     uint32_t began=now;
@@ -705,8 +737,8 @@ static void test_long_straight_without_timeout(void)
 /* 真实配置轮距和计数比例下的理想运动学回归；灰度与轮速为合成输入，不是实车证据。 */
 static void test_reference_path(void)
 {
-    const RouteStep reference_steps[]={{75,10,LEFT,60,0, true},{219,16,LEFT,60,0, true},
-                                       {75,10,LEFT,60,0, true},{219,16,STOP,60,0, true}};
+    const RouteStep reference_steps[]={{75,10,LEFT,60,0, true, 0.0f },{219,16,LEFT,60,0, true, 0.0f },
+                                       {75,10,LEFT,60,0, true, 0.0f },{219,16,STOP,60,0, true, 0.0f }};
     const size_t reference_count=sizeof(reference_steps)/sizeof(reference_steps[0]);
     const float distances[]={75,219,75,219};
     for (size_t i=0;i<reference_count;++i) {
@@ -801,7 +833,7 @@ static void test_reference_path(void)
  * 晚完成动作仍有独立离口时间，但两个阶段各自的时限不能被反复刷新。 */
 static void test_late_turn_clear_budget(void)
 {
-    const RouteStep steps[]={{100,16,LEFT,40, 0.0f, true},{131,16,STOP,40, 0.0f, true}};
+    const RouteStep steps[]={{100,16,LEFT,40, 0.0f, true, 0.0f },{131,16,STOP,40, 0.0f, true, 0.0f }};
     RoutePlanner p;
     init_route_once(&p,steps,2,NULL,NULL);
     route_start(&p,0,0);
@@ -828,7 +860,7 @@ static void test_late_turn_clear_budget(void)
 static void test_near_angle_exit(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,40, 0.0f, true},{131,16,STOP,40, 0.0f, true}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,40, 0.0f, true, 0.0f },{131,16,STOP,40, 0.0f, true, 0.0f }};
         for(unsigned scenario=0;scenario<6;++scenario) {
             RoutePlanner p;
             init_route_once(&p,steps,2,NULL,NULL);
@@ -860,7 +892,7 @@ static void test_near_angle_exit(void)
 static void test_exit_evidence_boundaries(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,50, 0.0f, true},{100,16,STOP,50, 0.0f, true}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,50, 0.0f, true, 0.0f },{100,16,STOP,50, 0.0f, true, 0.0f }};
         RoutePlanner p;
         init_route_once(&p,steps,2,NULL,NULL);
         route_start(&p,0,0);
@@ -885,7 +917,7 @@ static void test_exit_evidence_boundaries(void)
 static void test_relaxed_exit_acceleration(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,50, 0.0f, true},{100,16,STOP,50, 0.0f, true}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,50, 0.0f, true, 0.0f },{100,16,STOP,50, 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         f.route.state=ROUTE_EXECUTING;
@@ -911,7 +943,7 @@ static void test_relaxed_exit_acceleration(void)
 static void test_capture_cancellation(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,40,0, true},{131,16,STOP,40,0, true}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,40,0, true, 0.0f },{131,16,STOP,40,0, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         float direction=mirror?1.0f:-1.0f;
@@ -940,7 +972,7 @@ static void test_custom_capture_recentering(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
         float sign=mirror?-1.0f:1.0f;
-        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true},{55,5,STOP,60,0, true}};
+        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true, 0.0f },{55,5,STOP,60,0, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         f.route.state=ROUTE_EXECUTING;
@@ -982,7 +1014,7 @@ static void test_custom_exit_angle_hysteresis(void)
 {
     for(unsigned mirror=0;mirror<2;++mirror) for(unsigned scenario=0;scenario<5;++scenario) {
         float sign=mirror?-1.0f:1.0f;
-        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true},{55,5,STOP,60,0, true}};
+        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true, 0.0f },{55,5,STOP,60,0, true, 0.0f }};
         RoutePlanner p; init_route_once(&p,steps,2,NULL,NULL); route_start(&p,0,0);
         p.state=ROUTE_EXECUTING; p.phase_ms=100;
         p.entry_cm=p.projection_previous_cm=60;
@@ -1003,7 +1035,7 @@ static void test_custom_exit_angle_hysteresis(void)
     /* 控制器也须保持回线权，再由中心线确认进入离口并加速。 */
     for(unsigned mirror=0;mirror<2;++mirror) {
         float sign=mirror?-1.0f:1.0f;
-        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true},{55,5,STOP,60,0, true}};
+        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true, 0.0f },{55,5,STOP,60,0, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         f.route.state=ROUTE_EXECUTING; f.route.phase_ms=now;
@@ -1030,7 +1062,7 @@ static void test_custom_turn_heading_limit(void)
 {
     for(unsigned mirror=0;mirror<2;++mirror) {
         float sign=mirror?-1.0f:1.0f;
-        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true},{100,5,STOP,60,0, true}};
+        RouteStep steps[]={{55,5,CUSTOM_TURN,60,sign*120, true, 0.0f },{100,5,STOP,60,0, true, 0.0f }};
         LineFollow f; EncoderCounts c; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         f.route.state=ROUTE_EXECUTING; f.route.phase_ms=now;
@@ -1068,7 +1100,7 @@ static void test_custom_turn_heading_limit(void)
 static void test_corner_distance_projection(void)
 {
     for (unsigned mirror=0; mirror<2; ++mirror) {
-        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,40, 0.0f, true},{131,16,STOP,40, 0.0f, true}};
+        RouteStep steps[]={{100,16,mirror?RIGHT:LEFT,40, 0.0f, true, 0.0f },{131,16,STOP,40, 0.0f, true, 0.0f }};
         RoutePlanner p;
         init_route_once(&p,steps,2,NULL,NULL);
         route_start(&p,0,0);
@@ -1093,7 +1125,7 @@ static void test_corner_distance_projection(void)
 /* 末项大容差不提前消费；非最终轮在末端左转，骤变也只计轮一次。 */
 static void test_loop_end_corner(void)
 {
-    const RouteStep steps[]={{219,16,STOP,50, 0.0f, true}};
+    const RouteStep steps[]={{219,16,STOP,50, 0.0f, true, 0.0f }};
     RoutePlanner p;
     route_init(&p,steps,1,NULL,NULL);
     p.repeat_count=0; /* 本用例显式测试无限轮，与生产轮数无关。 */
@@ -1129,7 +1161,7 @@ static void test_loop_end_corner(void)
 
 static void test_route_repeats(void)
 {
-    const RouteStep stop[]={{10,2,STOP,8, 0.0f, true}};
+    const RouteStep stop[]={{10,2,STOP,8, 0.0f, true, 0.0f }};
     RoutePlanner p;
     route_init(&p,stop,1,NULL,NULL);
     CHECK(p.repeat_count == ROUTE_REPEAT_COUNT);
@@ -1175,7 +1207,7 @@ static void test_route_repeats(void)
     CHECK(p.failure==ROUTE_FAILURE_ACTION_TIMEOUT && !p.stop_pending);
 
     /* 生产控制链中，前几轮不能停车或发成功回调，末轮才清空电机并分派一次。 */
-    RouteStep short_stop[]={{10,.3f,STOP,8, 0.0f, true}};
+    RouteStep short_stop[]={{10,.3f,STOP,8, 0.0f, true, 0.0f }};
     for (uint32_t limit=0;limit<=2;++limit) {
         LineFollow f; EncoderCounts c={0}; uint32_t now=0;
         unsigned before=callbacks;
@@ -1208,7 +1240,7 @@ static void test_route_repeats(void)
 static void test_turn_capture(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true},{10,2,STOP,8, 0.0f, true}};
+        RouteStep steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true, 0.0f },{10,2,STOP,8, 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c={0}; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         while(f.odometry.distance_cm-f.route.origin_cm<.85f)
@@ -1238,7 +1270,7 @@ static void test_turn_capture(void)
 static void test_l_corner_confirmation(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) {
-        RouteStep steps[]={{10,2,mirror?RIGHT:LEFT,8, 0.0f, true},{10,2,STOP,8, 0.0f, true}};
+        RouteStep steps[]={{10,2,mirror?RIGHT:LEFT,8, 0.0f, true, 0.0f },{10,2,STOP,8, 0.0f, true, 0.0f }};
         uint8_t edge=mirror?0xc0:0x03, short_corner=mirror?0x70:0x0e;
         RoutePlanner p;
         init_route_once(&p,steps,2,NULL,NULL); route_start(&p,0,0);
@@ -1270,7 +1302,7 @@ static void test_l_corner_confirmation(void)
         confirm(&p,edge,12.1f,470); CHECK(p.failure==ROUTE_FAILURE_WINDOW);
 
         /* 报告的边缘停车场景：中心 → 两路侧边线应进动作，不能等到丢线停车。 */
-        RouteStep short_steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true},{10,2,STOP,8, 0.0f, true}};
+        RouteStep short_steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true, 0.0f },{10,2,STOP,8, 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c={0}; uint32_t now=0;
         start(&f,&c,&now,short_steps,2);
         while(f.odometry.distance_cm-f.route.origin_cm<.9f)
@@ -1281,7 +1313,7 @@ static void test_l_corner_confirmation(void)
         NEAR(f.left_target_cm_s,f.right_target_cm_s); /* 先到圆弧切点。 */
     }
     for (unsigned action=STRAIGHT;action<=STOP;++action) {
-        RouteStep steps[]={{10,2,(Action)action,8, 0.0f, true},{10,2,STOP,8, 0.0f, true}};
+        RouteStep steps[]={{10,2,(Action)action,8, 0.0f, true, 0.0f },{10,2,STOP,8, 0.0f, true, 0.0f }};
         RoutePlanner p;
         init_route_once(&p,steps,action==STOP?1:2,NULL,NULL); route_start(&p,0,0);
         confirm(&p,0x18,9,10); confirm(&p,0x03,9.2f,30);
@@ -1296,7 +1328,7 @@ static void test_route_abrupt_priority(void)
     /* 丢线、全目标、多区域、仍有效的宽窄线以及反侧线：同周期按表强制转向。 */
     const uint8_t shapes[] = {0x00,0xff,0x42,0x1e,0x0f,0x03,0xc0};
     for (unsigned mirror=0;mirror<2;++mirror) for (unsigned k=0;k<sizeof(shapes);++k) {
-        RouteStep steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true},{10,2,STOP,8, 0.0f, true}};
+        RouteStep steps[]={{1,.3f,mirror?RIGHT:LEFT,8, 0.0f, true, 0.0f },{10,2,STOP,8, 0.0f, true, 0.0f }};
         LineFollow f; EncoderCounts c={0}; uint32_t now=0;
         start(&f,&c,&now,steps,2);
         while(f.odometry.distance_cm-f.route.origin_cm<.85f)
@@ -1317,7 +1349,7 @@ static void test_route_abrupt_priority(void)
         route_start(&f.route,0,now);
         CHECK(!f.route.turn_forced && f.route.narrow_count==0);
     }
-    RouteStep steps[]={{10,2,LEFT,8, 0.0f, true},{10,2,STOP,8, 0.0f, true}};
+    RouteStep steps[]={{10,2,LEFT,8, 0.0f, true, 0.0f },{10,2,STOP,8, 0.0f, true, 0.0f }};
     RoutePlanner p;
     /* 平滑曲线逐步移动两权重，不走骤变强制分支；原有形状候选规则仍独立生效。 */
     init_route_once(&p,steps,2,NULL,NULL); route_start(&p,0,0);
@@ -1389,7 +1421,7 @@ static void test_spatial_corner(void)
     const float offsets[]={GRAY_FORWARD_OFFSET_CM};
     for (unsigned mirror=0;mirror<2;++mirror) for (unsigned k=0;k<sizeof(offsets)/sizeof(offsets[0]);++k) {
         float front=offsets[k];
-        RouteStep steps[]={{40-front,3,mirror?RIGHT:LEFT,40, 0.0f, true},{100,3,STOP,40, 0.0f, true}};
+        RouteStep steps[]={{40-front,3,mirror?RIGHT:LEFT,40, 0.0f, true, 0.0f },{100,3,STOP,40, 0.0f, true, 0.0f }};
         OdometryCalibration geometry={4.8f,4.8f,1560,1560,14.5f,-1,1,true};
         LineFollow f; EncoderCounts c={0}; uint32_t now=0;
         init_follow_once(&f,geometry,steps,2,NULL,NULL);
@@ -1436,7 +1468,7 @@ static void test_custom_turns(void)
 {
     const float angles[] = {-360, -270, -180, -135, -90, -45, -1, 1, 45, 90, 135, 180, 270, 360};
     for (unsigned k=0;k<sizeof(angles)/sizeof(angles[0]);++k) {
-        RouteStep steps[]={{10,2,CUSTOM_TURN,8,angles[k], true},{100,2,STOP,8,0, true}};
+        RouteStep steps[]={{10,2,CUSTOM_TURN,8,angles[k], true, 0.0f },{100,2,STOP,8,0, true, 0.0f }};
         RoutePlanner p;
         init_route_once(&p,steps,2,NULL,NULL); CHECK(p.valid); route_start(&p,0,0);
         float target=angles[k]*JUNCTION_TURN_TARGET_RAD/90.0f;
@@ -1495,7 +1527,7 @@ static void test_custom_turns(void)
     }
     const float invalid[]={0,361,-361,NAN,INFINITY,-INFINITY};
     for (unsigned i=0;i<sizeof(invalid)/sizeof(invalid[0]);++i) {
-        RouteStep steps[]={{10,2,CUSTOM_TURN,8,invalid[i], true},{100,2,STOP,8,0, true}};
+        RouteStep steps[]={{10,2,CUSTOM_TURN,8,invalid[i], true, 0.0f },{100,2,STOP,8,0, true, 0.0f }};
         RoutePlanner p; init_route_once(&p,steps,2,NULL,NULL);
         CHECK(!p.valid && p.failure==ROUTE_FAILURE_INVALID);
     }
@@ -1506,9 +1538,9 @@ static void test_short_segment_handoff(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) for (unsigned old_case=0;old_case<2;++old_case) {
         float sign=mirror?1.0f:-1.0f;
-        RouteStep steps[]={{82,5,CUSTOM_TURN,60,sign*90, true},
-                           {old_case?15:10,5,CUSTOM_TURN,50,sign*60, true},
-                           {100,5,STOP,40,0, true}};
+        RouteStep steps[]={{82,5,CUSTOM_TURN,60,sign*90, true, 0.0f },
+                           {old_case?15:10,5,CUSTOM_TURN,50,sign*60, true, 0.0f },
+                           {100,5,STOP,40,0, true, 0.0f }};
         RoutePlanner p; init_route_once(&p,steps,3,NULL,NULL); route_start(&p,0,0);
         p.state=ROUTE_CLEARING; p.phase_ms=100;
         p.entry_heading=-sign*JUNCTION_TURN_TARGET_RAD;
@@ -1543,7 +1575,7 @@ static void test_short_segment_handoff(void)
     }
     /* 短去重不适用于歧义、静止、直行、远路口或已越窗；超时也保留。 */
     for (unsigned scenario=0;scenario<9;++scenario) {
-        RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true},{10,5,CUSTOM_TURN,50,-60, true},{100,5,STOP,40,0, true}};
+        RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true, 0.0f },{10,5,CUSTOM_TURN,50,-60, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
         if (scenario==5) steps[0].action=STRAIGHT;
         if (scenario==6) steps[1].distance=100;
         RoutePlanner p; init_route_once(&p,steps,3,NULL,NULL); route_start(&p,0,0);
@@ -1562,7 +1594,7 @@ static void test_short_segment_handoff(void)
                             p.state==ROUTE_CLEARING);
     }
     /* 一帧中心线不能抵消中断；需重新收满三帧。 */
-    RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true},{10,5,CUSTOM_TURN,50,-60, true},{100,5,STOP,40,0, true}};
+    RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true, 0.0f },{10,5,CUSTOM_TURN,50,-60, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
     RoutePlanner p; init_route_once(&p,steps,3,NULL,NULL); route_start(&p,0,0);
     p.state=ROUTE_CLEARING; p.phase_ms=100; p.entry_heading=JUNCTION_TURN_TARGET_RAD;
     p.clear_cm=p.projection_previous_cm=100; p.outgoing_cm=10.4f;
@@ -1589,7 +1621,7 @@ static void test_branch_exit_capture(void)
 {
     for (unsigned mirror=0;mirror<2;++mirror) for (unsigned selected=0;selected<2;++selected) {
         float sign=mirror?1.0f:-1.0f;
-        RouteStep steps[]={{82,5,CUSTOM_TURN,60,sign*90, true},{10,5,CUSTOM_TURN,50,sign*60, true},{100,5,STOP,40,0, true}};
+        RouteStep steps[]={{82,5,CUSTOM_TURN,60,sign*90, true, 0.0f },{10,5,CUSTOM_TURN,50,sign*60, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
         LineFollow f; init_follow_once(&f,calibration(),steps,3,NULL,NULL);
         f.state=LINE_JUNCTION; f.startup_elapsed_s=STARTUP_RAMP_TIME_S; f.base=6;
         f.route.state=ROUTE_EXECUTING; f.route.phase_ms=100;
@@ -1621,7 +1653,7 @@ static void test_branch_exit_capture(void)
     }
     /* 各条件独立：早角度、过大角度、远下一项、错误侧、非中心区域、宽区及多碎片。 */
     for (unsigned scenario=0;scenario<9;++scenario) {
-        RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true},{10,5,CUSTOM_TURN,50,-60, true},{100,5,STOP,40,0, true}};
+        RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true, 0.0f },{10,5,CUSTOM_TURN,50,-60, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
         if (scenario==2) steps[1].distance=100;
         RoutePlanner p; init_route_once(&p,steps,3,NULL,NULL); route_start(&p,0,0);
         p.state=ROUTE_EXECUTING; p.phase_ms=100;
@@ -1637,7 +1669,7 @@ static void test_branch_exit_capture(void)
         if (scenario<7) CHECK(!p.turn_exit_branch);
     }
     /* 0x98 在普通巡线阶段仍是多区域；不能因此直接获得出口或转弯授权。 */
-    RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true},{10,5,CUSTOM_TURN,50,-60, true},{100,5,STOP,40,0, true}};
+    RouteStep steps[]={{82,5,CUSTOM_TURN,60,-90, true, 0.0f },{10,5,CUSTOM_TURN,50,-60, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
     LineFollow f; EncoderCounts c={0}; uint32_t now=0;
     start(&f,&c,&now,steps,3);
     tick(&f,&c,&now,3,3,0x98,false);
@@ -1649,7 +1681,7 @@ static void test_turn_online_exit(void)
 {
     for (unsigned mode=0;mode<4;++mode) {
         RouteStep steps[]={{10,2,mode<2?(mode?RIGHT:LEFT):CUSTOM_TURN,40,
-                           mode<2?0:(mode==2?-135:135), true}, {100,5,STOP,40,0, true}};
+                           mode<2?0:(mode==2?-135:135), true, 0.0f }, {100,5,STOP,40,0, true, 0.0f }};
         float heading=(mode==0 || mode==2)?-.4f:.4f;
         RoutePlanner p; init_route_once(&p,steps,2,NULL,NULL); route_start(&p,0,0);
         p.state=ROUTE_EXECUTING; p.phase_ms=0; p.entry_cm=p.projection_previous_cm=10;
@@ -1694,7 +1726,7 @@ static void test_turn_online_exit(void)
         }
     }
     /* 直行仍使用原预算，不能借转弯在线规则提前消费路径。 */
-    const RouteStep straight[]={{10,2,STRAIGHT,40,0, true},{100,5,STOP,40,0, true}};
+    const RouteStep straight[]={{10,2,STRAIGHT,40,0, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
     RoutePlanner p; init_route_once(&p,straight,2,NULL,NULL); route_start(&p,0,0);
     p.state=ROUTE_EXECUTING; p.phase_ms=0;
     for(unsigned i=0;i<3;++i) route_update(&p,mask(0x38),0,0,990+5*i);
@@ -1702,7 +1734,7 @@ static void test_turn_online_exit(void)
     route_update(&p,mask(0x38),0,0,JUNCTION_STRAIGHT_TIMEOUT_MS);
     CHECK(p.failure==ROUTE_FAILURE_ACTION_TIMEOUT);
     /* 真实控制链：执行一秒后退出动作、输出仍启用，离口完成后进入下一项。 */
-    const RouteStep steps[]={{1,.3f,LEFT,40,0, true},{100,5,STOP,40,0, true}};
+    const RouteStep steps[]={{1,.3f,LEFT,40,0, true, 0.0f },{100,5,STOP,40,0, true, 0.0f }};
     LineFollow f; EncoderCounts c; uint32_t now=0;
     start(&f,&c,&now,steps,2);
     while(f.odometry.distance_cm-f.route.origin_cm<.85f) tick(&f,&c,&now,3,3,0x18,false);
@@ -1723,8 +1755,8 @@ static void test_short_segment_heading_reference(void)
         Action first=mirror?RIGHT:LEFT;
         Action next=same?first:(mirror?LEFT:RIGHT);
         float sign=mirror?1:-1;
-        RouteStep steps[]={{100,12,first,50,0,false},{20,10,next,50,0,true},
-                           {100,10,STOP,50,0,true}};
+        RouteStep steps[]={{100,12,first,50,0,false, 0.0f },{20,10,next,50,0,true, 0.0f },
+                           {100,10,STOP,50,0,true, 0.0f }};
         RoutePlanner p;init_route_once(&p,steps,3,NULL,NULL);route_start(&p,0,0);
         p.state=ROUTE_CLEARING;
         p.clear_cm=p.projection_previous_cm=100;
@@ -1746,7 +1778,7 @@ static void test_short_segment_heading_reference(void)
         CHECK(!p.segment_heading_valid);
     }
     /* 本次实车冻结数据回放：有效单线不能取消越窗保护。 */
-    RouteStep steps[]={{20,10,LEFT,50,0,true},{60,16,STOP,60,0,true}};
+    RouteStep steps[]={{20,10,LEFT,50,0,true, 0.0f },{60,16,STOP,60,0,true, 0.0f }};
     RoutePlanner p;init_route_once(&p,steps,2,NULL,NULL);route_start(&p,344.782257f,12220);
     route_update(&p,mask(0x10),374.834961f,-3.536263f,12740);
     CHECK(p.state==ROUTE_FAILED && p.failure==ROUTE_FAILURE_WINDOW);
@@ -1757,8 +1789,8 @@ static void test_spatial_short_s(void)
 {
     for(unsigned mirror=0;mirror<2;++mirror) {
         float sign=mirror?-1:1;
-        RouteStep steps[]={{24,12,CUSTOM_TURN,50,sign*90,false},
-                           {20,10,mirror?RIGHT:LEFT,50,0,true},{100,10,STOP,50,0,true}};
+        RouteStep steps[]={{24,12,CUSTOM_TURN,50,sign*90,false, 0.0f },
+                           {20,10,mirror?RIGHT:LEFT,50,0,true, 0.0f },{100,10,STOP,50,0,true, 0.0f }};
         OdometryCalibration geometry={4.8f,4.8f,1560,1560,14.5f,-1,1,true};
         LineFollow f; EncoderCounts c={0}; uint32_t now=0;
         init_follow_once(&f,geometry,steps,3,NULL,NULL);
@@ -1794,9 +1826,9 @@ static void test_spatial_short_s(void)
 /* 实车复测冻结状态：索引4、30.0836 cm越窗，停车后三帧在线自动续当前项。 */
 static void setup_window_stop(LineFollow *f, EncoderCounts *c, uint32_t *now)
 {
-    static const RouteStep steps[]={{104,16,LEFT,60,0,true},{131,16,LEFT,60,0,true},
-        {58,12,LEFT,60,0,true},{55,12,CUSTOM_TURN,50,90,false},
-        {20,10,LEFT,50,0,true},{60,16,STOP,60,0,true}};
+    static const RouteStep steps[]={{104,16,LEFT,60,0,true, 0.0f },{131,16,LEFT,60,0,true, 0.0f },
+        {58,12,LEFT,60,0,true, 0.0f },{55,12,CUSTOM_TURN,50,90,false, 0.0f },
+        {20,10,LEFT,50,0,true, 0.0f },{60,16,STOP,60,0,true, 0.0f }};
     start(f,c,now,steps,6);
     f->route.index=4;
     f->route.completed_laps=2;
@@ -1891,7 +1923,7 @@ static void test_route_auto_resume(void)
 }
 static void test_route_resume_phases(void)
 {
-    const RouteStep steps[]={{10,2,LEFT,20,0,false},{100,5,STOP,20,0,false}};
+    const RouteStep steps[]={{10,2,LEFT,20,0,false, 0.0f },{100,5,STOP,20,0,false, 0.0f }};
     for(unsigned phase=ROUTE_FOLLOW;phase<=ROUTE_CLEARING;++phase) {
         RoutePlanner p;init_route_once(&p,steps,2,NULL,NULL);route_start(&p,0,0);
         p.state=ROUTE_FAILED;
@@ -1914,7 +1946,7 @@ static void test_route_resume_phases(void)
 
 int main(void)
 {
-    test_route_auto_resume(); test_route_resume_phases(); test_short_segment_heading_reference(); test_spatial_short_s(); test_offset_odometry(); test_corner_mode_switch(); test_corner_kinematics(); test_turn_online_exit();
+    test_route_auto_resume(); test_route_resume_phases(); test_short_segment_heading_reference(); test_spatial_short_s(); test_offset_odometry(); test_corner_mode_switch(); test_corner_kinematics(); test_heading_pivot_exit(); test_turn_online_exit();
     test_custom_turn_heading_limit(); test_custom_exit_angle_hysteresis(); test_custom_capture_recentering(); test_branch_exit_capture(); test_short_segment_handoff(); test_custom_turns(); test_odometry(); test_measured_distance_scale(); test_speed(); test_left_encoder_direction(); test_routes(); test_controller(); test_full_route_pipeline(); test_post_turn_stop_snapshot(); test_raw_pipeline();
     test_startup_ramp(); test_junction_approach_speed(); test_early_exit_acceleration(); test_long_straight_without_timeout(); test_reference_path(); test_route_repeats(); test_loop_end_corner(); test_corner_distance_projection(); test_capture_cancellation(); test_near_angle_exit(); test_exit_evidence_boundaries(); test_relaxed_exit_acceleration(); test_late_turn_clear_budget(); test_turn_capture(); test_l_corner_confirmation(); test_route_abrupt_priority(); test_spatial_corner();
     printf("PASS: odometry, nested loops, junction FSM, interference and route STOP; %u checks\n",checks);

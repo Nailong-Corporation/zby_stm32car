@@ -105,18 +105,18 @@ typedef struct {
     int speed;        // cm/s，不是 PWM
     float angle_deg;  // CUSTOM_TURN 自定义角度
     bool corner_arc_enabled; // true 圆弧切角，false 原转弯控制
+    float arc_radius_cm;     // 行内半径，0 用 CORNER_RADIUS_CM
 } RouteStep;
 
 const RouteStep route[] = {
-    {104.0f, 8.0f, LEFT, 40, 0.0f, true},
-    {131.0f, 8.0f, LEFT, 40, 0.0f, true},
-    {60.0f, 5.0f, LEFT, 40, 0.0f, true},
-    {39.0f, 5.0f, LEFT, 40, 0.0f, true},
-    {70.0f, 5.0f, STOP, 40, 0.0f, true}, // 仍要求路口确认
+    {49.0f, 5.0f, CUSTOM_TURN, 160, 45.0f, false, 0.0f},
+    {28.0f, 5.0f, RIGHT, 50, 0.0f, true, 9.5f},
+    {72.0f, 5.0f, STRAIGHT, 160, 0.0f, false, 0.0f},
+    {700.0f, 5.0f, STOP, 160, 0.0f, false, 0.0f}, // 仍要求路口确认
 };
 ```
 
-第六列按路口独立选择圆弧：`true` 对有效 90° 动作启用半径 10 cm、探头前置 16 cm 的规划，`false` 保留原转弯控制；其他自定义角度仍用原控制。非最终轮 STOP 的闭合左右转遵循该 STOP 项的开关，最终轮 STOP 停车行为不变。出口/离口判定及探头出口方向里程修正独立于此开关，详见 [README 圆弧说明](../README.md#直角圆弧几何与距离语义2026-10-25)。
+第六列按路口独立选择圆弧：左右转（含 `CUSTOM_TURN ±90°`）为 `true` 时启用圆弧，半径由第七列给出（0 回退全局 `CORNER_RADIUS_CM`）；非 90° 目标角需第六列 `true` 且第七列显式给出 >0 半径。`false` 或旧表未填半径的非 90° 行保留原枢轴转弯控制。2026-12-17 起 `CUSTOM_TURN ±120°` 和由 HEXAGON 映射的行在填写行内半径后也可走圆弧；半径可大于探头前置距离，此时按已过切点的追赶角起算。非最终轮 STOP 的闭合左右转遵循该 STOP 项的开关，最终轮 STOP 停车行为不变。出口/离口判定及探头出口方向里程修正独立于此开关，详见 [README 圆弧说明](../README.md#直角圆弧几何与距离语义2026-10-25)。当前生产表由 track-console 生成，共 6 套决赛方案、默认 `ROUTE_SCHEME_SELECT=1`、圆弧行半径显式（来源 0 时 11.5 cm）；`HEXAGON` 行映射为 `CUSTOM_TURN` 圆弧，非圆弧行的 `turn_approach_cm` 已折入 `distance`。
 
 表中距离和容差保留现有设置，保留用户已设定的各段目标 40 cm/s，并同步轮目标上限，未重新测量赛道。首段以明确启动时的里程为零；下一段以“上一动作完成并离开路口消抖区”的位置为零，不是起点累计里程。表项要求正距离、有限且小于距离的非负容差、0…40 范围内的正目标速度；最后一项必须 STOP，STOP 不能位于表中间。启动时会重置路径索引到 0，不自动续跑一半路径。
 

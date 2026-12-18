@@ -63,9 +63,10 @@ void route_init(RoutePlanner *p, const RouteStep *steps, size_t count,
              s.angle_deg != 0.0f && fabsf(s.angle_deg) <= 360.0f)) &&
             (float)s.speed <= WHEEL_TARGET_MAX_CM_S &&
             (s.action != STOP || i == count - 1U) &&
-            (!s.corner_arc_enabled || (isfinite(CORNER_RADIUS_CM) &&
-             CORNER_RADIUS_CM > WHEEL_TRACK_CM * 0.5f &&
-             isfinite(GRAY_FORWARD_OFFSET_CM) && GRAY_FORWARD_OFFSET_CM >= CORNER_RADIUS_CM));
+            (!s.corner_arc_enabled || (isfinite(s.arc_radius_cm) &&
+             isfinite(route_step_arc_radius_cm(&s)) &&
+             route_step_arc_radius_cm(&s) > WHEEL_TRACK_CM * 0.5f &&
+             isfinite(GRAY_FORWARD_OFFSET_CM) && GRAY_FORWARD_OFFSET_CM > 0.0f));
     }
     if (p->valid && steps[count - 1U].action != STOP) p->valid = false;
     p->state = p->valid ? ROUTE_FOLLOW : ROUTE_FAILED;
@@ -104,11 +105,32 @@ Action route_current_action(const RoutePlanner *p)
     return action == STOP && (p->lap_boundary || another_lap(p)) ? p->repeat_action : action;
 }
 
-/* 普通左右转、闭合左右转及显式 ±90° 共用切角；其他自定义角度保持原策略。 */
+/* 非圆弧、非 ±90° 的自定义转角（45°/120°/150°/72° 等）：按编码器航向到目标角交棒，
+ * 不依赖在线出口线。±90° 仍走原有捕线/圆弧逻辑，保持旧表与测试行为。 */
+bool route_is_heading_pivot(const RoutePlanner *p)
+{
+    const RouteStep *s = &p->steps[p->index];
+    float angle = fabsf(s->angle_deg);
+    return s->action == CUSTOM_TURN && !s->corner_arc_enabled &&
+        angle > 0.0f && fabsf(angle - 90.0f) > 0.0001f;
+}
+
+/* 每项圆弧半径：>0 用行内值；0/旧 6 字段表回退全局 CORNER_RADIUS_CM。 */
+float route_step_arc_radius_cm(const RouteStep *step)
+{
+    return step != NULL && step->arc_radius_cm > 0.0f ? step->arc_radius_cm : CORNER_RADIUS_CM;
+}
+
+/* 90° 左右转（含 CUSTOM_TURN ±90° 与闭合 STOP）沿用原第六列开关，半径 0 时用全局值。
+ * 非 90° 目标角（含模拟器 HEXAGON 映射行）只在第七列显式给出 >0 半径时走圆弧；
+ * 旧 6 字段表的非 90° 自定义转角保持原枢轴控制，不改变既有行为。 */
 bool route_uses_corner_arc(const RoutePlanner *p)
 {
-    return p->steps[p->index].corner_arc_enabled &&
-        fabsf(fabsf(route_turn_target_rad(p)) - JUNCTION_TURN_TARGET_RAD) < 0.0001f;
+    if (!p->steps[p->index].corner_arc_enabled) return false;
+    float target = fabsf(route_turn_target_rad(p));
+    if (target <= 0.0001f) return false;
+    if (fabsf(target - JUNCTION_TURN_TARGET_RAD) < 0.0001f) return true;
+    return p->steps[p->index].arc_radius_cm > 0.0f;
 }
 
 /* 编码器航向本身右转为正，不对 ±180°/360° 取模，以保留实际转动方向与圈数。 */
@@ -445,6 +467,19 @@ void route_update(RoutePlanner *p, GrayObservation obs, float distance_cm,
             return;
         }
         if (timed_out) { fail(p, ROUTE_FAILURE_ACTION_TIMEOUT); return; }
+        /* 自定义非 90° 枢轴按编码器航向完成交棒（误差 exit_tol）；离口阶段由灰度重新捕线。
+         * 方向/过转/反向检查已在本分支前完成，不使用 IMU 或陀螺仪。 */
+        if (route_is_heading_pivot(p) &&
+            turn >= fabsf(route_turn_target_rad(p)) - JUNCTION_HEADING_PIVOT_EXIT_TOL_RAD) {
+            p->state = ROUTE_CLEARING;
+            p->phase_ms = now_ms;
+            p->clear_cm = distance_cm;
+            p->exit_count = 0;
+            p->exit_candidate_pending = false;
+            p->turn_capturing = p->turn_exit_branch = false;
+            p->turn_ended_on_line = false;
+            return;
+        }
         /* 侧边窄线先交给位置反馈捕获；全目标/普通多区域不能进入位置 PID；有界附带分支只用航向控制。
          * 最终退出仍要求足够转角和连续中心线，不能用提前遇到的图形直接退出。 */
         p->turn_capturing = action != STRAIGHT && turn >= route_turn_threshold_rad(p, JUNCTION_CAPTURE_MIN_RAD) &&
@@ -516,7 +551,8 @@ void route_update(RoutePlanner *p, GrayObservation obs, float distance_cm,
         p->turn_capturing = false;
         if (p->index >= p->count) { fail(p, ROUTE_FAILURE_INVALID); return; }
         bool short_segment = p->steps[p->index].distance <
-            CORNER_RADIUS_CM + GRAY_FORWARD_OFFSET_CM + JUNCTION_SHORT_CLEAR_CM;
+            route_step_arc_radius_cm(&p->steps[p->index]) +
+            GRAY_FORWARD_OFFSET_CM + JUNCTION_SHORT_CLEAR_CM;
         begin_segment(p, distance_cm - p->outgoing_cm, now_ms);
         p->segment_heading_valid = short_segment;
         p->segment_heading_rad = exit_heading;

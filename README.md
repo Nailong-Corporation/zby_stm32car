@@ -1,5 +1,15 @@
 # STM32 八路数字灰度巡线小车
 
+## 2026-12-17 2026 校赛决赛赛道适配（track-console / carsimu）
+
+- `src/route_table.c` 现由 track-console 的 `plugin/data/track.json` 生成：赛道 A/B × 九宫格 138/349/248 共 6 套方案，每套 34 行，`ROUTE_SCHEME_SELECT` 可选 1…6；当前首跑构建默认 **方案 1（赛道 A · 九宫格138）**，与实车当前赛道一致。
+- `stm32-car-lite` release `version1` 的镜像赛道只作为**算法参考**（不是本次使用的路线）：参考其紧凑枢轴“按航向到点完成”的思路，改为只用本车已有的**编码器 + 8 路光电灰度管，不用 IMU/陀螺仪**：非圆弧、非 ±90° 的 `CUSTOM_TURN`（45° 倒角、120°/150° 锐角、72° 折角等）以 14 cm/s 受控枢轴速度转到目标角前 0.04 rad，立即进入 CLEARING 由灰度重新捕线；90° 与圆弧行保持原逻辑。此改动由首次 45° 实车日志（第 0 行 3 s 只到 0.725 rad、已丢线、3 cm/s 慢扫渐近超时）驱动。
+- `RouteStep` 末尾新增第 7 列 `arc_radius_cm`（0 回退 `CORNER_RADIUS_CM`）。90° 左右转沿用原第六列开关；非 90° 目标角（含 `CUSTOM_TURN ±45°/±120°` 与映射后的 HEXAGON 行）只有在第七列显式给出 >0 半径时才走圆弧，旧 6 字段表的非 90° 自定义转角保持原枢轴控制。半径校验只要求大于轮距一半，允许 `R > GRAY_FORWARD_OFFSET_CM`，此时入弧规划角从 `(R-L)/R` 起算补偿。
+- 转换规则：HEXAGON 行映射为 `CUSTOM_TURN + 圆弧`（保留角度、半径 28.5 cm）；非圆弧行的 `turn_approach_cm` 折入 `distance`，包含 60 cm U 型缺口的 `STRAIGHT` 行（22 + 50 = 72 cm）；圆弧行半径显式写出，来源为 0 时填 carsimu 默认 11.5 cm；巡航目标按 160 cm/s 截断，`tolerance = min(5 cm, 20%` 段长`)`。未写入每行 `turn_speed` 与 `short_link_cm`，转弯速度沿用固件标定。
+- 限制：zby 固件没有竞赛固件的位姿导航、HEXAGON 专用状态机、每行 `turn_speed`/`short_link_cm` 语义；以上是**赛道数据与可用路径动作的适配**，不是与 carsimu/竞赛固件逐项等价的动力学实现。HEXAGON 弧为原地 120° 圆弧近似，铺设路段是否一次走通需实车验证。
+- 生成/复核：在插件「赛道」页改好行后点「写入 zby 表」，或执行 `node track-console/build_zby_table.mjs [1..6]`；校验 `node track-console/check_zby.mjs`；构建 `pio run -d zby_stm32car`（2026-12-17 方案 1 编译通过：RAM 1448 B / 7.1%，Flash 28008 B / 42.7%）。
+- 实车首跑限速：`motion_config.h` 的 `ROUTE_TEST_SPEED_CAP_CM_S` >0 时把路径基础/转弯/捕获目标压到该值，0 使用表内速度；仅影响路径模式。调试首跑现设为 35 cm/s，`ROUTE_AUTO_RESUME_ENABLED=0`，跑通后把限速改回 `0.0f`、按需要恢复自动恢复。
+
 > **2026-10-25 停车后在线自动续当前项：** 复测板上全部 26628 B 与读取前本地 ELF 一致；上一轮修正确已生效，但第 5 项仍在 30.0836 cm 越窗停车（交接进度已降至 17.5270 cm），停车前后灰度均可为有效单线。原在线继续仅覆盖 EXECUTING，不覆盖 FOLLOW 越窗后的 STOPPED。本轮用户明确要求停车后在线自动恢复，新增 `ROUTE_AUTO_RESUME_ENABLED=1`：越窗/候选超时停车后三帧连续有效单线恢复当前项，保留圈数与真实里程，另建有界路口检测区间；动作/离口超时在线恢复到离口去重。按键、最终 STOP、丢线、无效路径、过转/反向与硬故障不自动重启。新快照与恢复次数独立保留。详见 [复测与修正记录](docs/evidence/2026-10-25-window-retest-auto-resume/README.md)。以下旧日期中“STOPPED 必须 START”按本条新增例外执行；未烧录、实车待验证。
 
 > **2026-10-25 IMG_1018 短段越窗：** ST-Link 确认板上 Flash 全部 26524 B 与读取前本地 ELF 一致。首轮第 5 项 `20±10 cm / LEFT` 在进度 30.0527 cm 触发 WINDOW；灰度 0x10 为有效单线，速度反馈无故障。上一右转早交接时已继承 21.6004 cm，且车头仍比规划出口偏约 -17.71°。当前六项赛道保留，只有第 4 项 +90° 的圆弧开关改为 false；短于 R+L+0.5=26.5 cm 的下一段继承上一规划出口轴，避免提前在线退出后的残余偏航累加到下一目标。实际动作起始航向单独保留用于反向保护，停车快照新增 actual_turn_rad；原窗口/出口/时限和反馈保护保留。证据及验证见 [检查记录](docs/evidence/2026-10-25-short-corner-window/README.md)。修正版未烧录，实车待复测。
@@ -323,18 +333,18 @@ flowchart LR
 
 ## 直角圆弧几何与距离语义（2026-10-25）
 
-每个 `RouteStep` 第六列 `corner_arc_enabled` 独立控制本路口：`true` 且有效动作是 90° 左右转（含 `CUSTOM_TURN ±90°`）时使用圆弧；`false` 使用原转弯控制。省略字段按 C 初始化规则为 `false`，建议所有表项显式填写。STRAIGHT、最终轮 STOP 和非 ±90° 自定义转角不使用圆弧；非最终轮 STOP 映射为闭合左右转时，按该 STOP 项的开关选择。当前生产表第 4 项 +90° 显式设为 `false`，为后续 20 cm 短段保留捕线余量；其余项仍为 `true`，可逐项配置。开关只选择轨迹，出口/离口判定与几何里程修正保持。
+每个 `RouteStep` 第六列 `corner_arc_enabled` 独立控制本路口：左右转（含 `CUSTOM_TURN ±90°`）为该列 `true` 时使用圆弧，半径取第七列 `arc_radius_cm`，0 时回退 `CORNER_RADIUS_CM`；非 90° 目标角需第六列为 `true` 且第七列显式给出 >0 半径才走圆弧。`false` 或旧表未填写半径的非 90° 行使用原枢轴转弯控制。省略字段按 C 初始化规则为 `false`/`0`，建议所有表项显式填写。STRAIGHT、最终轮 STOP 恒不使用圆弧；非最终轮 STOP 映射为闭合左右转时，按该 STOP 项的开关选择。2026-12-17 起可控角度不再限于 90°，生产表由 track-console 生成，所有圆弧行都显式写出半径，非圆弧行为 0。
 
 ```c
-{104.0f, 16.0f, LEFT,        60,  0.0f, true},  // 圆弧左转
-{131.0f, 16.0f, LEFT,        60,  0.0f, false}, // 原方式左转
-{55.0f,  12.0f, CUSTOM_TURN, 50, 90.0f, true},  // 圆弧右转 90°
-{60.0f,  16.0f, STOP,        60,  0.0f, false}, // 循环闭合用原方式，最终轮停车
+{104.0f, 16.0f, LEFT,        60,  0.0f, true,  0.0f},  // 圆弧左转，半径用全局 10 cm
+{131.0f, 16.0f, LEFT,        60,  0.0f, false, 0.0f},  // 原方式左转
+{55.0f,  12.0f, CUSTOM_TURN, 50, 90.0f, true,  9.5f},  // 圆弧右转 90°，行内半径 9.5 cm
+{60.0f,  16.0f, STOP,        60,  0.0f, false, 0.0f},  // 循环闭合用原方式，最终轮停车
 ```
 
-尺寸集中在 `include/motion_config.h`：`WHEEL_TRACK_CM=14.5`、`GRAY_FORWARD_OFFSET_CM=16`、`CORNER_RADIUS_CM=10`。半径必须大于轮距一半且不大于探头前置距离，当前模型禁止内轮倒转；实际标定轮距若使半径不合法，控制链停车。
+尺寸集中在 `include/motion_config.h`：`WHEEL_TRACK_CM=14.5`、`GRAY_FORWARD_OFFSET_CM=16`、`CORNER_RADIUS_CM=10`。行内半径必须大于轮距一半且为有限正数；大于探头前置距离也可配置，此时入弧切点已在上一个确认点之前，规划器从 `(R-L)/R` 的已走角起算追赶，轨迹不再严格相切。
 
-设轴中点速度为 v、轮距为 B、规划半径为 R，理想内轮速度 `v×(1-B/(2R))`，外轮速度 `v×(1+B/(2R))`。当前 v=18 时为 4.95/31.05 cm/s。先直行 `L-R=6 cm`，圆弧目标航向为 `clamp((轴中点行程-6)/R, 0, π/2)`；轮速差同时含曲率前馈与编码器航向误差修正。速度受路径表、启动/加速包络和轮目标上限约束；修正、跟随误差及既有提前退出均会使实际半径偏离 10 cm。
+设轴中点速度为 v、轮距为 B、规划半径为 R，理想内轮速度 `v×(1-B/(2R))`，外轮速度 `v×(1+B/(2R))`。当前 v=18、R=10 时为 4.95/31.05 cm/s。先直行 `L-R=6 cm`，圆弧规划角为 `clamp((轴中点行程-(L-R))/R, 0, |目标角|)`；轮速差同时含曲率前馈与编码器航向误差修正。速度受路径表、启动/加速包络和轮目标上限约束；修正、跟随误差及既有提前退出均会使实际半径偏离 10 cm。
 
 完整 90° 圆弧部分（不含入弯 6 cm 和离口）：
 
@@ -377,14 +387,14 @@ typedef struct {
     int speed;        // 本路段目标速度，cm/s
     float angle_deg;  // CUSTOM_TURN：正数顺时针，负数逆时针，单位 °
     bool corner_arc_enabled; // 第六列：true 圆弧切角，false 原转弯控制
+    float arc_radius_cm;     // 第七列：行内圆弧半径，0 用 CORNER_RADIUS_CM
 } RouteStep;
 
 const RouteStep route[] = {
-    {104.0f, 8.0f, LEFT, 40, 0.0f, true},
-    {131.0f, 8.0f, LEFT, 40, 0.0f, true},
-    {60.0f, 5.0f, LEFT, 40, 0.0f, true},
-    {39.0f, 5.0f, LEFT, 40, 0.0f, true},
-    {70.0f, 5.0f, STOP, 40, 0.0f, true},
+    {49.0f, 5.0f, CUSTOM_TURN, 160, 45.0f, false, 0.0f},
+    {23.0f, 4.6f, CUSTOM_TURN, 100, 45.0f, false, 0.0f},
+    {72.0f, 5.0f, STRAIGHT, 160, 0.0f, false, 0.0f},
+    {136.0f, 5.0f, CUSTOM_TURN, 160, -120.0f, false, 0.0f},
 };
 ```
 

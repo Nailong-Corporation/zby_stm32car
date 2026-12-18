@@ -29,11 +29,18 @@
 #error "PRESET_ROUTE_ENABLED requires ENCODER_CONTROL_ENABLED=1"
 #endif
 
+/* 路径调试限速：>0 时把路径表里的基础/转弯/捕获目标都压到该值（cm/s）；
+ * 0 关闭并使用表内速度。只影响预设路径模式，不改变仅巡线速度。
+ * 赛道首跑建议 30~40，跑通后再恢复 0 或逐步提高。 */
+#ifndef ROUTE_TEST_SPEED_CAP_CM_S
+#define ROUTE_TEST_SPEED_CAP_CM_S     35.0f
+#endif
+
 /* 路径可恢复停车后，连续有效单线自动恢复当前项；不从第 0 项重跑。
  * 不恢复按键/最终 STOP、无效路径、反向/过转、编码器或控制故障。
  */
 #ifndef ROUTE_AUTO_RESUME_ENABLED
-#define ROUTE_AUTO_RESUME_ENABLED     1
+#define ROUTE_AUTO_RESUME_ENABLED     0
 #endif
 #if ROUTE_AUTO_RESUME_ENABLED != 0 && ROUTE_AUTO_RESUME_ENABLED != 1
 #error "ROUTE_AUTO_RESUME_ENABLED must be 0 or 1"
@@ -193,6 +200,16 @@
 #define JUNCTION_WRONG_WAY_RAD        0.35f /* 反向转角超过此值则异常停车，单位 rad。 */
 #define JUNCTION_CENTER_LIMIT         2.0f /* 退出动作时允许的中心位置误差，单位为传感器权重。 */
 #define JUNCTION_TURN_SPEED_CM_S      30.0f /* 轴中点圆弧速度；18 对应内/外轮 4.95/31.05 cm/s。 */
+/* 参考 stm32-car-lite version1 的紧凑枢轴完成方式（不依赖陀螺仪/IMU）：
+ * 非圆弧、非 ±90° 的 CUSTOM_TURN（45° 起跑倒角、120°/150° 锐角、72° 折角等）
+ * 不再在固定比例处降到 3 cm/s 等出口线，而是以受控枢轴速度转到目标角前 exit_tol，
+ * 直接进入离口由灰度重新捕线。航向完全来自左右编码器里程差；90° 与圆弧逻辑不变。 */
+#ifndef JUNCTION_HEADING_PIVOT_SPEED_CM_S
+#define JUNCTION_HEADING_PIVOT_SPEED_CM_S 14.0f
+#endif
+#ifndef JUNCTION_HEADING_PIVOT_EXIT_TOL_RAD
+#define JUNCTION_HEADING_PIVOT_EXIT_TOL_RAD 0.04f
+#endif
 #define JUNCTION_CAPTURE_MIN_RAD     0.70f /* 约 40° 后允许捕获侧边窄出口线，仍须满足最终退出转角。 */
 #define JUNCTION_CAPTURE_SPEED_CM_S   6.0f /* 捕获后前进找正的基础目标，避免慢速扫线代替沿线收敛。 */
 #define JUNCTION_CAPTURE_MIN_TURN_CM_S 0.8f /* 最小退出转角前的转向半差下限，防止位置/航向修正抵消。 */

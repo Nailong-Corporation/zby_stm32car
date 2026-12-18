@@ -12,6 +12,12 @@ static bool locked(LineStopReason reason)
     return reason == LINE_STOP_FAULT || reason == LINE_STOP_ENCODER;
 }
 
+/* 路径首跑限速：0 不生效；>0 时压住表内基础、动作与捕获目标。 */
+static float bringup_cap_speed(float speed)
+{
+    return ROUTE_TEST_SPEED_CAP_CM_S > 0.0f ? fminf(speed, ROUTE_TEST_SPEED_CAP_CM_S) : speed;
+}
+
 /* 只记录请求结果，不排队、不放宽连续白线与故障门禁。 */
 static bool start_allowed(LineFollow *f, bool stable)
 {
@@ -342,7 +348,7 @@ void line_follow_update(LineFollow *f, GrayObservation obs, EncoderCounts counts
         speed_step = f->route.steps[next_index];
         progress = f->route.outgoing_cm;
     }
-    float base_speed = (float)speed_step.speed;
+    float base_speed = bringup_cap_speed((float)speed_step.speed);
     /* 按表内路口位置前 5 cm 规划减速；容差窗口只决定是否允许确认路口。
      * 窗口内提前确认的路口仍立即进入候选低速或转弯动作。
      * v² 随剩余距离线性变化，对理想跟随目标的直线行驶相当于恒定减速度。
@@ -371,16 +377,26 @@ void line_follow_update(LineFollow *f, GrayObservation obs, EncoderCounts counts
         }
         f->abnormal = false;
         f->state = LINE_JUNCTION;
-        float turn_base = fminf((float)step.speed, JUNCTION_TURN_SPEED_CM_S);
+        float turn_base = bringup_cap_speed(fminf((float)step.speed, JUNCTION_TURN_SPEED_CM_S));
         float correction;
         Action action = route_current_action(&f->route);
         if (action == LEFT || action == RIGHT) {
             float direction = action == LEFT ? -1.0f : 1.0f;
             float turn = direction * (f->odometry.heading_rad - f->route.entry_heading);
+            bool heading_pivot = route_is_heading_pivot(&f->route);
+            if (heading_pivot) {
+                /* 自定义非 90° 枢轴：满差速受控转到底，角度到点即交棒。
+                 * 只在编码器航向上闭环，不读陀螺仪；不进入原来的 3 cm/s 慢扫渐近。 */
+                pid_reset(&f->pid);
+                turn_base = bringup_cap_speed(fminf(turn_base, JUNCTION_HEADING_PIVOT_SPEED_CM_S));
+                correction = direction * turn_base;
+            } else {
             bool corner_arc = route_uses_corner_arc(&f->route);
-            float lead = GRAY_FORWARD_OFFSET_CM - CORNER_RADIUS_CM;
+            float radius = route_step_arc_radius_cm(&step);
+            float target_turn = fabsf(route_turn_target_rad(&f->route));
+            float lead = GRAY_FORWARD_OFFSET_CM - radius;
             float arc_distance = f->odometry.distance_cm - f->route.entry_cm - lead;
-            if (corner_arc && turn >= JUNCTION_TURN_TARGET_RAD)
+            if (corner_arc && turn >= target_turn)
                 f->route.corner_arc_complete = true;
             bool arc_planning = corner_arc && !f->route.corner_arc_complete;
             if (arc_planning) {
@@ -388,17 +404,17 @@ void line_follow_update(LineFollow *f, GrayObservation obs, EncoderCounts counts
                  * 不把转弯中途的灰度位置送入 PID；出口判定仍完全由 route_update 决定。 */
                 pid_reset(&f->pid);
                 float track = f->odometry.calibration.track_cm;
-                if (CORNER_RADIUS_CM <= track * 0.5f) {
+                if (radius <= track * 0.5f) {
                     line_follow_stop(f, LINE_STOP_CALIBRATION);
                     return;
                 }
                 turn_base = fminf(turn_base, WHEEL_TARGET_MAX_CM_S /
-                                 (1.0f + track / (2.0f * CORNER_RADIUS_CM)));
-                float planned_turn = fmaxf(0.0f, fminf(JUNCTION_TURN_TARGET_RAD,
-                                               arc_distance / CORNER_RADIUS_CM));
+                                 (1.0f + track / (2.0f * radius)));
+                float planned_turn = fmaxf(0.0f, fminf(target_turn,
+                                               arc_distance / radius));
                 float planned_base = next_base(f, turn_base, TARGET_RISE_CM_S2, dt);
-                float feedforward = arc_distance >= 0.0f && planned_turn < JUNCTION_TURN_TARGET_RAD ?
-                    planned_base * track / (2.0f * CORNER_RADIUS_CM) : 0.0f;
+                float feedforward = arc_distance >= 0.0f && planned_turn < target_turn ?
+                    planned_base * track / (2.0f * radius) : 0.0f;
                 correction = direction * (feedforward + CORNER_HEADING_KP * (planned_turn - turn));
             } else {
                 if (!corner_arc && turn >= route_turn_threshold_rad(&f->route, JUNCTION_TURN_SLOW_RAD))
@@ -406,7 +422,7 @@ void line_follow_update(LineFollow *f, GrayObservation obs, EncoderCounts counts
                 if (f->route.turn_capturing) {
                     /* 捕获侧边出口线，向路径目标航向和目标线共同收敛。
                      * 先前固定支点转到中心才接管，可能把侧边线扫出探头范围。 */
-                    turn_base = fminf((float)step.speed, JUNCTION_CAPTURE_SPEED_CM_S);
+                    turn_base = bringup_cap_speed(fminf((float)step.speed, JUNCTION_CAPTURE_SPEED_CM_S));
                     float line_correction=0;
                     if (f->route.turn_exit_branch) pid_reset(&f->pid);
                     else if (!pid_update(&f->pid, obs.position, dt, turn_base, &line_correction)) {
@@ -445,6 +461,7 @@ void line_follow_update(LineFollow *f, GrayObservation obs, EncoderCounts counts
                     } else correction = direction * turn_base;
                 }
             } /* 圆弧完成后交还原有捕线；非直角使用原控制。 */
+            }
         } else {
             correction = HEADING_KP_CM_S_PER_RAD *
                          (f->route.entry_heading - f->odometry.heading_rad);

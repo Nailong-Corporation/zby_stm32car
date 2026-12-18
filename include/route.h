@@ -10,7 +10,8 @@ typedef struct {
     Action action;
     int speed;        /* target forward speed, cm/s, NOT PWM */
     float angle_deg;  /* CUSTOM_TURN only: (0, 360] clockwise, [-360, 0) counterclockwise. */
-    bool corner_arc_enabled; /* true: 90° 圆弧切角；false: 原转弯控制。 */
+    bool corner_arc_enabled; /* true: 启用本项圆弧切角；false: 原枢轴转弯控制。 */
+    float arc_radius_cm; /* 每项圆弧半径，cm；0 回退 CORNER_RADIUS_CM。追加在末尾，旧初始化自动补 0。 */
 } RouteStep;
 typedef enum {
     ROUTE_FOLLOW, ROUTE_CANDIDATE, ROUTE_EXECUTING, ROUTE_CLEARING,
@@ -74,6 +75,8 @@ void route_update(RoutePlanner *planner, GrayObservation obs, float distance_cm,
 Action route_current_action(const RoutePlanner *planner);
 /* Effective LEFT/RIGHT above includes CUSTOM_TURN direction; signed target stays unwrapped. */
 bool route_uses_corner_arc(const RoutePlanner *planner);
+bool route_is_heading_pivot(const RoutePlanner *planner);
+float route_step_arc_radius_cm(const RouteStep *step);
 float route_turn_target_rad(const RoutePlanner *planner);
 float route_turn_threshold_rad(const RoutePlanner *planner, float right_angle_threshold);
 uint32_t route_action_timeout_ms(const RoutePlanner *planner);
